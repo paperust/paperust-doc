@@ -1,0 +1,323 @@
+//! Document events: the contract between the book parsers and the page layout of an e-reader.
+//!
+//! A parser turns its markup into a stream of [`Event`]s: blocks that open and close, runs of
+//! words with an inline style, pictures, anchors and page breaks, each tagged with the
+//! [`SourcePos`] it comes from. A paginator turns the events into lines and pages. Neither side
+//! knows the other: a parser needs no fonts, so it can be tested and fuzzed on its events alone,
+//! and every format gets the same page filling.
+//!
+//! The stream is pulled ([`EventSource::next_event`]) and resumable: a consumer may stop after
+//! any event, drop nothing, and pull again later, so a book is laid out in small batches in
+//! bounded memory. The text of an event borrows from the source's own buffers and lives until
+//! the next pull; a consumer copies what it keeps.
+//!
+//! ```
+//! use std::io;
+//! use paperust_doc::{Block, Event, EventSource, InlineStyle, Located, Progress, SourcePos};
+//!
+//! /// One paragraph of one run, from memory.
+//! struct Sentence {
+//!     text: &'static str,
+//!     step: usize,
+//! }
+//!
+//! impl EventSource for Sentence {
+//!     fn next_event(&mut self) -> io::Result<Option<Located<'_>>> {
+//!         self.step += 1;
+//!         let event = match self.step {
+//!             1 => Event::BlockStart(Block::default()),
+//!             2 => Event::Run { text: self.text.as_bytes(), style: InlineStyle::REGULAR },
+//!             3 => Event::BlockEnd,
+//!             _ => return Ok(None),
+//!         };
+//!         let byte = if self.step == 3 { self.text.len() as u32 } else { 0 };
+//!         Ok(Some(Located { pos: SourcePos::new(0, byte), event }))
+//!     }
+//!
+//!     fn progress(&self) -> Progress {
+//!         Progress { done: self.step.min(3) as u64, total: 3 }
+//!     }
+//! }
+//!
+//! let mut source = Sentence { text: "Lorem ipsum dolor", step: 0 };
+//! let mut words = 0;
+//! while let Some(located) = source.next_event()? {
+//!     if let Event::Run { text, .. } = located.event {
+//!         words += text.split(|byte| *byte == b' ').filter(|word| !word.is_empty()).count();
+//!     }
+//! }
+//! assert_eq!(words, 3);
+//! # Ok::<(), io::Error>(())
+//! ```
+
+use std::io;
+
+/// A place in the source of a book: a byte offset in one of its files.
+///
+/// `spine` numbers the files of a book in reading order (the spine of an EPUB; 0 for a book of
+/// one file). `byte` is an offset in that file as the parser reads it: after decompression, before
+/// any decoding of the text, so a legacy 8-bit encoding counts its own bytes. A position does not
+/// depend on fonts or the screen, which makes it the stable reading position of the reader
+/// (architecture review, D5).
+///
+/// Positions compare by `spine`, then `byte`. The events of one source never go backwards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct SourcePos {
+    /// The file of the book, in reading order.
+    pub spine: u16,
+    /// The offset in that file.
+    pub byte: u32,
+}
+
+impl SourcePos {
+    /// The start of the first file.
+    pub const START: Self = Self { spine: 0, byte: 0 };
+
+    /// The position `byte` in file `spine`.
+    pub const fn new(spine: u16, byte: u32) -> Self {
+        Self { spine, byte }
+    }
+
+    /// The position of a file offset. Offsets beyond `u32::MAX` saturate: no book file the
+    /// reader opens is larger (FAT32 caps a file at 4 GiB minus one byte).
+    pub fn at_offset(spine: u16, offset: u64) -> Self {
+        Self { spine, byte: u32::try_from(offset).unwrap_or(u32::MAX) }
+    }
+}
+
+/// What a block is in the document. The paginator picks spacing, size and alignment by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Role {
+    /// Body text.
+    #[default]
+    Paragraph,
+    /// A heading of a level from 1 (the largest) down.
+    Heading(u8),
+    /// An item of a list; its marker is a run of its own.
+    ListItem,
+    /// A block quote.
+    Quote,
+    /// Text laid out as it is written, such as code.
+    Preformatted,
+}
+
+/// How the lines of a block are aligned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Align {
+    /// The reader's paragraph setting.
+    #[default]
+    Default,
+    /// Flush left.
+    Left,
+    /// Centred.
+    Center,
+    /// Flush right.
+    Right,
+    /// Justified, the last line flush left.
+    Justify,
+}
+
+/// A block as it opens: its role and the style the source gives it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Block {
+    /// What the block is.
+    pub role: Role,
+    /// The alignment the source asks for.
+    pub align: Align,
+}
+
+impl Block {
+    /// A paragraph aligned as the reader's setting says.
+    pub const PARAGRAPH: Self = Self { role: Role::Paragraph, align: Align::Default };
+}
+
+/// The style of a run of words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct InlineStyle {
+    /// Bold face.
+    pub bold: bool,
+    /// Italic face.
+    pub italic: bool,
+}
+
+impl InlineStyle {
+    /// Neither bold nor italic.
+    pub const REGULAR: Self = Self { bold: false, italic: false };
+    /// Bold.
+    pub const BOLD: Self = Self { bold: true, italic: false };
+    /// Italic.
+    pub const ITALIC: Self = Self { bold: false, italic: true };
+    /// Bold and italic.
+    pub const BOLD_ITALIC: Self = Self { bold: true, italic: true };
+}
+
+/// The direction text runs in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Direction {
+    /// Left to right.
+    #[default]
+    Ltr,
+    /// Right to left.
+    Rtl,
+}
+
+/// A picture the source handed to an image sink, which named it by this handle. The paginator
+/// passes it on to the page unchanged; only the sink knows what it stands for (a converted file,
+/// an entry of a cache). 64 bits, so that a sink can use the hash that names its cached file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImageHandle(pub u64);
+
+/// A picture in the flow of the text, at the size it is shown, in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Image {
+    /// The picture, as the image sink named it.
+    pub handle: ImageHandle,
+    /// Width on the page.
+    pub width: u16,
+    /// Height on the page.
+    pub height: u16,
+}
+
+/// One step of a document.
+///
+/// Blocks do not nest: a source closes a block before it opens the next. Words live in
+/// [`Event::Run`]s, outside of which there is no text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Event<'a> {
+    /// The language of the text from here on, as a BCP 47 tag such as `en` or `ru-RU`. It
+    /// selects the hyphenation patterns.
+    Language(&'a str),
+    /// The direction of the open block, all of it, and of every later block, until the next
+    /// `Direction`.
+    Direction(Direction),
+    /// A block opens.
+    BlockStart(Block),
+    /// Words in one style. Words are separated by spaces (U+0020); the end of a run ends its last
+    /// word, so a word never spans two runs. Leading, trailing and repeated spaces separate
+    /// nothing more. The text should be UTF-8; the layout decodes it leniently, so broken bytes
+    /// are drawn as replacement characters and never fail.
+    Run {
+        /// The words, borrowed from the source until the next pull.
+        text: &'a [u8],
+        /// Their style.
+        style: InlineStyle,
+    },
+    /// A picture between the lines.
+    Image(Image),
+    /// A target of links and of the table of contents, with the id the document gives it.
+    Anchor(&'a str),
+    /// The next content starts on a new page.
+    PageBreak,
+    /// The open block closes.
+    BlockEnd,
+}
+
+/// An event with the position in the source it comes from: for a run, its first byte; for the
+/// other events, the markup that makes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Located<'a> {
+    /// Where in the source the event comes from.
+    pub pos: SourcePos,
+    /// The event.
+    pub event: Event<'a>,
+}
+
+/// How much of its input a source has read, as parts of a whole, for a progress bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Progress {
+    /// Bytes read so far.
+    pub done: u64,
+    /// Bytes in all; 0 until the source knows.
+    pub total: u64,
+}
+
+/// A parser seen from the layout: a resumable, pulled stream of events.
+///
+/// A source keeps its own place: after any event a consumer may stop pulling, call
+/// [`EventSource::pause`] to let the source release files and buffers, and pull again later; the
+/// stream then continues where it stopped. `Ok(None)` ends the stream for good.
+pub trait EventSource {
+    /// The next event, or `None` at the end of the document. An error leaves the source where
+    /// it was; the consumer decides whether to give up.
+    fn next_event(&mut self) -> io::Result<Option<Located<'_>>>;
+
+    /// The consumer stops pulling for a while: a source may close its file and free its read
+    /// buffer, as long as the next pull continues the same stream.
+    fn pause(&mut self) {}
+
+    /// How much of its input the source has read.
+    fn progress(&self) -> Progress;
+}
+
+impl<S: EventSource + ?Sized> EventSource for Box<S> {
+    fn next_event(&mut self) -> io::Result<Option<Located<'_>>> {
+        (**self).next_event()
+    }
+
+    fn pause(&mut self) {
+        (**self).pause();
+    }
+
+    fn progress(&self) -> Progress {
+        (**self).progress()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn positions_order_by_file_then_byte() {
+        assert!(SourcePos::new(0, 9_999) < SourcePos::new(1, 0));
+        assert!(SourcePos::new(1, 4) < SourcePos::new(1, 5));
+        assert_eq!(SourcePos::default(), SourcePos::START);
+    }
+
+    #[test]
+    fn large_offsets_saturate() {
+        assert_eq!(SourcePos::at_offset(2, 17), SourcePos::new(2, 17));
+        assert_eq!(SourcePos::at_offset(0, u64::from(u32::MAX) + 1), SourcePos::new(0, u32::MAX));
+    }
+
+    /// A source that refills one buffer and lends it: the text of each event is gone at the
+    /// next pull, and a boxed source behaves the same.
+    struct Counting {
+        buffer: Vec<u8>,
+        left: u32,
+    }
+
+    impl EventSource for Counting {
+        fn next_event(&mut self) -> io::Result<Option<Located<'_>>> {
+            if self.left == 0 {
+                return Ok(None);
+            }
+            self.left -= 1;
+            self.buffer.clear();
+            self.buffer.extend_from_slice(format!("word{}", self.left).as_bytes());
+            let pos = SourcePos::new(0, 10 - self.left);
+            Ok(Some(Located { pos, event: Event::Run { text: &self.buffer, style: InlineStyle::ITALIC } }))
+        }
+
+        fn progress(&self) -> Progress {
+            Progress { done: u64::from(10 - self.left), total: 10 }
+        }
+    }
+
+    #[test]
+    fn events_borrow_until_the_next_pull() {
+        let mut source: Box<dyn EventSource> = Box::new(Counting { buffer: Vec::new(), left: 10 });
+        let mut words = Vec::new();
+        let mut last = SourcePos::START;
+        while let Some(Located { pos, event }) = source.next_event().unwrap() {
+            assert!(pos > last);
+            last = pos;
+            let Event::Run { text, style } = event else { panic!("a run") };
+            assert_eq!(style, InlineStyle::ITALIC);
+            words.push(String::from_utf8(text.to_vec()).unwrap());
+        }
+        assert_eq!(words.first().map(String::as_str), Some("word9"));
+        assert_eq!(words.len(), 10);
+        assert_eq!(source.progress(), Progress { done: 10, total: 10 });
+    }
+}
