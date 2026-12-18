@@ -221,6 +221,10 @@ pub enum Event<'a> {
     },
     /// The next words start a new line of the open block, without the space between blocks.
     LineBreak,
+    /// A line of the source ends inside the open block, as a single line break of Markdown
+    /// does. It separates words as a space does and moves nothing on the page; a paginator that
+    /// lays out a long block by its complete lines as the block grows may do so here.
+    SoftBreak,
     /// A picture between the lines.
     Image(Image),
     /// A target of links and of the table of contents, with the id the document gives it. A
@@ -228,6 +232,10 @@ pub enum Event<'a> {
     /// one file of the book only, so a consumer keys an anchor on the `spine` of its position and
     /// its id.
     Anchor(&'a str),
+    /// The open block starts a chapter of this title, for the table of contents: the chapter
+    /// begins on the page of the block's first line. A block without lines starts no chapter;
+    /// outside a block the event means nothing. The title is at most [`MAX_RUN_BYTES`] bytes.
+    Chapter(&'a str),
     /// The next content starts on a new page.
     PageBreak,
     /// The open block closes.
