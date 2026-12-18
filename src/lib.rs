@@ -309,11 +309,16 @@ pub enum Picture {
 /// EPUB archive. An [`ImageSink`] asks for them only when it has to convert the picture, so a
 /// picture converted before costs no reading.
 pub trait PictureBytes {
-    /// Writes the picture, as the file it is (a JPEG, a PNG), to `out`, polling `should_abort`
-    /// as it goes. An error of kind [`io::ErrorKind::InvalidData`] says that the picture itself
-    /// is broken and will never be read; any other error (a failing card, `Interrupted` after
-    /// `should_abort`) may pass on a later try.
-    fn write_to(&mut self, out: &mut dyn io::Write, should_abort: &mut dyn FnMut() -> bool) -> io::Result<()>;
+    /// Hands the picture, as the file it is (a JPEG, a PNG), to `out` piece by piece, polling
+    /// `should_abort` as it goes; an error of `out` ends the writing with that error. An error of
+    /// kind [`io::ErrorKind::InvalidData`] says that the picture itself is broken and will never
+    /// be read; any other error (a failing card, `Interrupted` after `should_abort`) may pass on a
+    /// later try.
+    fn write_to(
+        &mut self,
+        out: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+        should_abort: &mut dyn FnMut() -> bool,
+    ) -> io::Result<()>;
 }
 
 /// Converts the pictures a source finds for the page, so that a parser needs no image decoder:
@@ -454,12 +459,16 @@ mod tests {
     struct Bytes;
 
     impl PictureBytes for Bytes {
-        fn write_to(&mut self, out: &mut dyn io::Write, should_abort: &mut dyn FnMut() -> bool) -> io::Result<()> {
+        fn write_to(
+            &mut self,
+            out: &mut dyn FnMut(&[u8]) -> io::Result<()>,
+            should_abort: &mut dyn FnMut() -> bool,
+        ) -> io::Result<()> {
             for piece in [b"PNG".as_slice(), b"DATA"] {
                 if should_abort() {
-                    return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
-                out.write_all(piece)?;
+                out(piece)?;
             }
             Ok(())
         }
@@ -476,7 +485,12 @@ mod tests {
             should_abort: &mut dyn FnMut() -> bool,
         ) -> Picture {
             self.0.clear();
-            if bytes.write_to(&mut self.0, should_abort).is_err() {
+            let kept = &mut self.0;
+            let mut keep = |piece: &[u8]| {
+                kept.extend_from_slice(piece);
+                Ok(())
+            };
+            if bytes.write_to(&mut keep, should_abort).is_err() {
                 return Picture::Missing;
             }
             match self.0.len() {
