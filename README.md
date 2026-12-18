@@ -14,21 +14,25 @@ repository.
 
 ## Features
 
-- `Event`: `Language` (a BCP 47 tag for the hyphenation patterns), `Direction`, `BlockStart` (a
-  `Block` with its `Role` and `Align`), `Run` (words separated by spaces, in one `InlineStyle`),
-  `Image` (an `ImageHandle` and the size shown), `Anchor`, `PageBreak` and `BlockEnd`.
+- `Event`: `Language` (a BCP 47 tag of the text that follows), `Direction`, `BlockStart` (a
+  `Block` with its `Role` and `Align`), `Run` (NFC words separated by spaces, in one
+  `InlineStyle`, at most `MAX_RUN_BYTES` (256) bytes, with `glue` to continue the word of the run
+  before), `LineBreak`, `Image` (an `ImageHandle` and the size shown), `Anchor` (an id something
+  refers to, unique within one file), `PageBreak` and `BlockEnd`.
 - `Located`: an event with the `SourcePos` it comes from, `{ spine: u16, byte: u32 }`: a file of
-  the book in reading order and a byte offset in it, before any decoding of the text. Positions
-  never go backwards within a source; they do not depend on fonts or the screen, so they can be
-  stored as reading positions.
+  the book in reading order and a byte offset in the parser's decoded input of it (after
+  transcoding and normalization). Positions never go backwards within a source; they do not
+  depend on fonts or the screen, so they can be stored as reading positions, valid as long as
+  the parsers' version is the same. A source cuts longer text into runs of at most 256 bytes,
+  each with its own position, so the page of any word can be found by its position.
 - `EventSource`: a pulled stream. `next_event` lends the text of an event until the next pull
   (no copy on the parser's side), `pause` lets the source close its file and free its buffers
   between batches, and `progress` tells how much of the input is read.
 
 ## Limits and security
 
-- The crate holds no data of its own and allocates nothing; the size of a run is the source's
-  choice. The parsers of paperust-formats keep runs to one word of at most a few hundred bytes.
+- The crate holds no data of its own and allocates nothing. A run is at most 256 bytes, so a
+  consumer's copy of one is bounded.
 - `Run` text is bytes that should be UTF-8; consumers decode it leniently, so a broken parser or
   file never makes them fail.
 - `unsafe_code = "forbid"` for the whole workspace (`[workspace.lints]` in `Cargo.toml`). The crate
@@ -51,7 +55,7 @@ impl EventSource for Sentence {
         self.step += 1;
         let event = match self.step {
             1 => Event::BlockStart(Block::PARAGRAPH),
-            2 => Event::Run { text: self.text.as_bytes(), style: InlineStyle::REGULAR },
+            2 => Event::Run { text: self.text.as_bytes(), style: InlineStyle::REGULAR, glue: false },
             3 => Event::BlockEnd,
             _ => return Ok(None),
         };

@@ -26,7 +26,7 @@
 //!         self.step += 1;
 //!         let event = match self.step {
 //!             1 => Event::BlockStart(Block::default()),
-//!             2 => Event::Run { text: self.text.as_bytes(), style: InlineStyle::REGULAR },
+//!             2 => Event::Run { text: self.text.as_bytes(), style: InlineStyle::REGULAR, glue: false },
 //!             3 => Event::BlockEnd,
 //!             _ => return Ok(None),
 //!         };
@@ -52,13 +52,17 @@
 
 use std::io;
 
-/// A place in the source of a book: a byte offset in one of its files.
+/// A place in the source of a book: a byte offset in the decoded input of one of its files.
 ///
 /// `spine` numbers the files of a book in reading order (the spine of an EPUB; 0 for a book of
-/// one file). `byte` is an offset in that file as the parser reads it: after decompression, before
-/// any decoding of the text, so a legacy 8-bit encoding counts its own bytes. A position does not
-/// depend on fonts or the screen, which makes it the stable reading position of the reader
-/// (architecture review, D5).
+/// one file). `byte` is an offset in the input stream as the parser decodes it: after
+/// decompression, transcoding to UTF-8 and whatever normalization the parser applies (each
+/// parser documents its stream). A position does not depend on fonts or the screen, which makes
+/// it the stable reading position of the reader (architecture review, D5).
+///
+/// A position is deterministic for one version of the parsers: the same file gives the same
+/// positions. A change of a parser that changes its decoded stream changes the version of the
+/// parsers, and saved positions of older versions are invalid.
 ///
 /// Positions compare by `spine`, then `byte`. The events of one source never go backwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -78,8 +82,8 @@ impl SourcePos {
         Self { spine, byte }
     }
 
-    /// The position of a file offset. Offsets beyond `u32::MAX` saturate: no book file the
-    /// reader opens is larger (FAT32 caps a file at 4 GiB minus one byte).
+    /// The position of an offset in a decoded stream. Offsets beyond `u32::MAX` saturate: no
+    /// stream of a book file the reader opens is that long.
     pub fn at_offset(spine: u16, offset: u64) -> Self {
         Self { spine, byte: u32::try_from(offset).unwrap_or(u32::MAX) }
     }
@@ -97,7 +101,9 @@ pub enum Role {
     ListItem,
     /// A block quote.
     Quote,
-    /// Text laid out as it is written, such as code.
+    /// Text laid out as it is written, such as code. Each line of the source is a run (or runs,
+    /// glued) followed by [`Event::LineBreak`]; the spaces to keep are U+00A0, which separates no
+    /// words, so that a line breaks only where it is too wide.
     Preformatted,
 }
 
@@ -178,33 +184,49 @@ pub struct Image {
     pub height: u16,
 }
 
+/// The longest text of one [`Event::Run`], in bytes. A source cuts longer text into runs of at
+/// most this size, at a character boundary, and tags each piece with its own position, so that
+/// the page of any word can be found from its position (architecture review, D5). It also bounds
+/// the copy a consumer makes of a run.
+pub const MAX_RUN_BYTES: usize = 256;
+
 /// One step of a document.
 ///
 /// Blocks do not nest: a source closes a block before it opens the next. Words live in
 /// [`Event::Run`]s, outside of which there is no text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event<'a> {
-    /// The language of the text from here on, as a BCP 47 tag such as `en` or `ru-RU`. It
-    /// selects the hyphenation patterns.
+    /// The language of the text that follows, until the next `Language`, as a BCP 47 tag such
+    /// as `en` or `ru-RU`. A source gives it when it knows or guesses it; a paginator may use it
+    /// to pick hyphenation patterns.
     Language(&'a str),
     /// The direction of the open block, all of it, and of every later block, until the next
     /// `Direction`.
     Direction(Direction),
     /// A block opens.
     BlockStart(Block),
-    /// Words in one style. Words are separated by spaces (U+0020); the end of a run ends its last
-    /// word, so a word never spans two runs. Leading, trailing and repeated spaces separate
-    /// nothing more. The text should be UTF-8; the layout decodes it leniently, so broken bytes
-    /// are drawn as replacement characters and never fail.
+    /// Words in one style, at most [`MAX_RUN_BYTES`] bytes. Words are separated by spaces
+    /// (U+0020); leading, trailing and repeated spaces separate nothing more. The end of a run
+    /// ends its last word unless the next run has `glue`. The text is NFC: the source
+    /// normalizes it. It should be UTF-8; the layout decodes it leniently, so broken bytes are
+    /// drawn as replacement characters and never fail.
     Run {
         /// The words, borrowed from the source until the next pull.
         text: &'a [u8],
         /// Their style.
         style: InlineStyle,
+        /// The first word of this run continues the last word of the run before, as in
+        /// `<b>bold</b>er`. A paginator that cannot lay out words of mixed style breaks there.
+        glue: bool,
     },
+    /// The next words start a new line of the open block, without the space between blocks.
+    LineBreak,
     /// A picture between the lines.
     Image(Image),
-    /// A target of links and of the table of contents, with the id the document gives it.
+    /// A target of links and of the table of contents, with the id the document gives it. A
+    /// source emits only the ids that something in the book refers to. Ids are unique within
+    /// one file of the book only, so a consumer keys an anchor on the `spine` of its position and
+    /// its id.
     Anchor(&'a str),
     /// The next content starts on a new page.
     PageBreak,
@@ -296,7 +318,8 @@ mod tests {
             self.buffer.clear();
             self.buffer.extend_from_slice(format!("word{}", self.left).as_bytes());
             let pos = SourcePos::new(0, 10 - self.left);
-            Ok(Some(Located { pos, event: Event::Run { text: &self.buffer, style: InlineStyle::ITALIC } }))
+            let event = Event::Run { text: &self.buffer, style: InlineStyle::ITALIC, glue: false };
+            Ok(Some(Located { pos, event }))
         }
 
         fn progress(&self) -> Progress {
@@ -312,7 +335,8 @@ mod tests {
         while let Some(Located { pos, event }) = source.next_event().unwrap() {
             assert!(pos > last);
             last = pos;
-            let Event::Run { text, style } = event else { panic!("a run") };
+            let Event::Run { text, style, .. } = event else { panic!("a run") };
+            assert!(text.len() <= MAX_RUN_BYTES);
             assert_eq!(style, InlineStyle::ITALIC);
             words.push(String::from_utf8(text.to_vec()).unwrap());
         }
