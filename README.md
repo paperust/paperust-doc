@@ -33,8 +33,9 @@ repository.
   transcoding and normalization). Positions never go backwards within a source; they do not
   depend on fonts or the screen, so they are stored as reading positions (the reader keeps the
   start of a page), exact as long as the parsers' version is the same; after a change of a
-  parser's decoded stream the same offset finds the place only as well as the stream kept it. A source cuts longer text into runs of at most 256 bytes,
-  each with its own position, so the page of any word can be found by its position.
+  parser's decoded stream the same offset finds the place only as well as the stream kept it.
+  A source cuts longer text into runs of at most 256 bytes, each with its own position, so the
+  page of any word can be found by its position.
 - `EventSource`: a pulled stream. `next_event` lends the text of an event until the next pull
   (no copy on the parser's side), `next_event_or_abort` is the same pull for a consumer that can
   be asked to stop (a source polls it while an event takes long and then returns `Interrupted`,
