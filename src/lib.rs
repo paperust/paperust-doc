@@ -341,6 +341,10 @@ pub enum Picture {
     TooSmall,
     /// It cannot be shown: the source puts its placeholder in its place.
     Missing,
+    /// It could not be converted now, for a reason that may pass (a failing card, a stop): the
+    /// source fails with an error and asks for it again at its next pull, so that the pages do
+    /// not depend on when it happened.
+    Unavailable,
 }
 
 /// The bytes of one picture, which only the source can read: an FB2 `<binary>`, an entry of an
@@ -365,8 +369,9 @@ pub trait PictureBytes {
 pub trait ImageSink {
     /// The picture named `key` within the book (an FB2 binary id, a path in an EPUB), converted
     /// for the page now or found converted before. `bytes` reads it if needed; `should_abort` is
-    /// polled while it is converted, and a stopped conversion is [`Picture::Missing`] (the source
-    /// asks again later if it was the one stopped). The [`Image::handle`] of a shown picture is
+    /// polled while it is converted. A picture that is broken for good is [`Picture::Missing`]; one
+    /// that failed for a reason that may pass, a stopped conversion included, is
+    /// [`Picture::Unavailable`]. The [`Image::handle`] of a shown picture is
     /// what the sink names it by.
     fn picture(&mut self, key: &[u8], bytes: &mut dyn PictureBytes, should_abort: &mut dyn FnMut() -> bool) -> Picture;
 
@@ -537,8 +542,10 @@ mod tests {
                 kept.extend_from_slice(piece);
                 Ok(())
             };
-            if bytes.write_to(&mut keep, should_abort).is_err() {
-                return Picture::Missing;
+            match bytes.write_to(&mut keep, should_abort) {
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => return Picture::Missing,
+                Err(_) => return Picture::Unavailable,
+                Ok(()) => {}
             }
             match self.0.len() {
                 7.. => Picture::Shown(Image { handle: ImageHandle(key.len() as u64), width: 20, height: 30 }),
@@ -557,7 +564,7 @@ mod tests {
             polls += 1;
             polls > 1
         });
-        assert_eq!(stopped, Picture::Missing);
+        assert_eq!(stopped, Picture::Unavailable);
         sink.start_part();
     }
 }
