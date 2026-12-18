@@ -65,7 +65,8 @@ use std::io;
 ///
 /// A position is deterministic for one version of the parsers: the same file gives the same
 /// positions. A change of a parser that changes its decoded stream changes the version of the
-/// parsers, and saved positions of older versions are invalid.
+/// parsers; a position saved with an older version is not marked as such, and finds the same
+/// offset of the new stream, which is the same place only as far as the stream did not move.
 ///
 /// Positions compare by `spine`, then `byte`. The events of one source never go backwards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
