@@ -17,8 +17,8 @@ repository.
 - `Event`: `Language` (a BCP 47 tag of the text that follows), `Direction`, `BlockStart` (a
   `Block` with its `Role` and `Align`), `Run` (NFC words separated by spaces, in one
   `InlineStyle`, at most `MAX_RUN_BYTES` (256) bytes, with `glue` to continue the word of the run
-  before), `LineBreak`, `SoftBreak` (a line of the source ends inside a block: a space to the
-  layout, where a paginator may lay out the complete lines of a long block), `Image` (an
+  before), `LineBreak`, `SoftBreak` (a line of the source ends: inside a block a space to the
+  layout, where a paginator may lay out the complete lines of a long block; else nothing), `Image` (an
   `ImageHandle` and the size shown), `Anchor` (an id something refers to, unique within one file),
   `Chapter` (the open block starts a chapter of this title, on the page of its first line),
   `PageBreak` and `BlockEnd`.
