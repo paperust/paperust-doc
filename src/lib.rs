@@ -221,9 +221,12 @@ pub enum Event<'a> {
     },
     /// The next words start a new line of the open block, without the space between blocks.
     LineBreak,
-    /// A line of the source ends inside the open block, as a single line break of Markdown
-    /// does. It separates words as a space does and moves nothing on the page; a paginator that
-    /// lays out a long block by its complete lines as the block grows may do so here.
+    /// A line of the source ends, as a single line break of Markdown does. Inside a block it
+    /// separates words as a space does and moves nothing on the page; a paginator that lays out
+    /// a long block by its complete lines as the block grows may do so here. Outside a block, or
+    /// in one without words, it means nothing. A source may emit it at every line end, also
+    /// where the line makes no other event, so that a consumer gets an event per line to poll
+    /// for an abort.
     SoftBreak,
     /// A picture between the lines.
     Image(Image),
