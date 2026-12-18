@@ -11,6 +11,9 @@
 //! bounded memory. The text of an event borrows from the source's own buffers and lives until
 //! the next pull; a consumer copies what it keeps.
 //!
+//! A parser does not decode pictures: it hands their bytes to an [`ImageSink`], which the
+//! application implements, and emits the [`Image`] the sink returns.
+//!
 //! ```
 //! use std::io;
 //! use paperust_doc::{Block, Event, EventSource, InlineStyle, Located, Progress, SourcePos};
@@ -239,6 +242,33 @@ pub enum Event<'a> {
     /// begins on the page of the block's first line. A block without lines starts no chapter;
     /// outside a block the event means nothing. The title is at most [`MAX_RUN_BYTES`] bytes.
     Chapter(&'a str),
+    /// A chapter starts at this point of the flow, whether or not a block follows: on the page
+    /// being filled or, when the next event is a [`Event::PageBreak`], on the page that break
+    /// opens. If the last chapter starts on that page too, nothing came between them, and they
+    /// are one chapter. Its title is empty until a title names it ([`Event::TitleStart`]). For
+    /// formats whose chapters are parts of the document rather than headings, such as the
+    /// sections of FB2.
+    ChapterStart,
+    /// A title begins: the words of the runs up to [`Event::TitleEnd`] name the last chapter, if
+    /// it has no title now, as far as they fit in the space a title has. Blocks open and close
+    /// within a title as anywhere else.
+    TitleStart,
+    /// The title that [`Event::TitleStart`] began ends.
+    TitleEnd,
+    /// An empty line in the flow: the next line starts one line lower. The words of the open
+    /// block so far are laid out first and the block goes on in a fresh piece, as at a
+    /// [`Event::LineBreak`]; a source that means the space between blocks closes the block
+    /// before.
+    EmptyLine,
+    /// One word that a source makes for markup instead of taking it from the text, such as the
+    /// placeholder of a picture that cannot be shown (`[Image: alt text]`). It is one word
+    /// whatever it holds, spaces included, and at most [`MAX_RUN_BYTES`] bytes.
+    Marker {
+        /// The word, borrowed from the source until the next pull.
+        text: &'a [u8],
+        /// Its style.
+        style: InlineStyle,
+    },
     /// The next content starts on a new page.
     PageBreak,
     /// The open block closes.
@@ -264,6 +294,44 @@ pub struct Progress {
     pub total: u64,
 }
 
+/// What became of a picture a source handed to an [`ImageSink`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picture {
+    /// The picture is shown, at this size.
+    Shown(Image),
+    /// Too small to see (a rule, a spacer): left out without a trace.
+    TooSmall,
+    /// It cannot be shown: the source puts its placeholder in its place.
+    Missing,
+}
+
+/// The bytes of one picture, which only the source can read: an FB2 `<binary>`, an entry of an
+/// EPUB archive. An [`ImageSink`] asks for them only when it has to convert the picture, so a
+/// picture converted before costs no reading.
+pub trait PictureBytes {
+    /// Writes the picture, as the file it is (a JPEG, a PNG), to `out`, polling `should_abort`
+    /// as it goes. An error of kind [`io::ErrorKind::InvalidData`] says that the picture itself
+    /// is broken and will never be read; any other error (a failing card, `Interrupted` after
+    /// `should_abort`) may pass on a later try.
+    fn write_to(&mut self, out: &mut dyn io::Write, should_abort: &mut dyn FnMut() -> bool) -> io::Result<()>;
+}
+
+/// Converts the pictures a source finds for the page, so that a parser needs no image decoder:
+/// the application implements it (converting and caching the pictures of the book) and builds it
+/// with the size of the page, which therefore does not pass through the parser.
+pub trait ImageSink {
+    /// The picture named `key` within the book (an FB2 binary id, a path in an EPUB), converted
+    /// for the page now or found converted before. `bytes` reads it if needed; `should_abort` is
+    /// polled while it is converted, and a stopped conversion is [`Picture::Missing`] (the source
+    /// asks again later if it was the one stopped). The [`Image::handle`] of a shown picture is
+    /// what the sink names it by.
+    fn picture(&mut self, key: &[u8], bytes: &mut dyn PictureBytes, should_abort: &mut dyn FnMut() -> bool) -> Picture;
+
+    /// A new part of the book starts (an FB2 section, an EPUB document): a sink that stopped
+    /// trying after pictures failed one after another tries again.
+    fn start_part(&mut self) {}
+}
+
 /// A parser seen from the layout: a resumable, pulled stream of events.
 ///
 /// A source keeps its own place: after any event a consumer may stop pulling, call
@@ -273,6 +341,16 @@ pub trait EventSource {
     /// The next event, or `None` at the end of the document. An error leaves the source where
     /// it was; the consumer decides whether to give up.
     fn next_event(&mut self) -> io::Result<Option<Located<'_>>>;
+
+    /// Like [`EventSource::next_event`], for a consumer that can be asked to stop. A source whose
+    /// next event can take long to make (a picture converted through an [`ImageSink`], a long
+    /// stretch of markup that makes no event) polls `should_abort` meanwhile; when it says stop,
+    /// the source returns an error of kind [`io::ErrorKind::Interrupted`] and stays where it was,
+    /// so that a later pull goes on. The default ignores `should_abort`.
+    fn next_event_or_abort(&mut self, should_abort: &mut dyn FnMut() -> bool) -> io::Result<Option<Located<'_>>> {
+        let _ = should_abort;
+        self.next_event()
+    }
 
     /// The consumer stops pulling for a while: a source may close its file and free its read
     /// buffer, as long as the next pull continues the same stream.
@@ -285,6 +363,10 @@ pub trait EventSource {
 impl<S: EventSource + ?Sized> EventSource for Box<S> {
     fn next_event(&mut self) -> io::Result<Option<Located<'_>>> {
         (**self).next_event()
+    }
+
+    fn next_event_or_abort(&mut self, should_abort: &mut dyn FnMut() -> bool) -> io::Result<Option<Located<'_>>> {
+        (**self).next_event_or_abort(should_abort)
     }
 
     fn pause(&mut self) {
@@ -354,5 +436,67 @@ mod tests {
         assert_eq!(words.first().map(String::as_str), Some("word9"));
         assert_eq!(words.len(), 10);
         assert_eq!(source.progress(), Progress { done: 10, total: 10 });
+    }
+
+    #[test]
+    fn a_pull_that_can_be_stopped_is_a_plain_pull_by_default() {
+        let mut source: Box<dyn EventSource> = Box::new(Counting { buffer: Vec::new(), left: 2 });
+        let mut polls = 0;
+        let first = source.next_event_or_abort(&mut || {
+            polls += 1;
+            true
+        });
+        assert!(matches!(first, Ok(Some(Located { event: Event::Run { text: b"word1", .. }, .. }))));
+        assert_eq!(polls, 0, "the default does not poll");
+    }
+
+    /// The bytes of a picture, written in two pieces, stopped at the second poll.
+    struct Bytes;
+
+    impl PictureBytes for Bytes {
+        fn write_to(&mut self, out: &mut dyn io::Write, should_abort: &mut dyn FnMut() -> bool) -> io::Result<()> {
+            for piece in [b"PNG".as_slice(), b"DATA"] {
+                if should_abort() {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+                }
+                out.write_all(piece)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// A sink that keeps the bytes of every picture: shown if it has seven bytes or more.
+    struct Keep(Vec<u8>);
+
+    impl ImageSink for Keep {
+        fn picture(
+            &mut self,
+            key: &[u8],
+            bytes: &mut dyn PictureBytes,
+            should_abort: &mut dyn FnMut() -> bool,
+        ) -> Picture {
+            self.0.clear();
+            if bytes.write_to(&mut self.0, should_abort).is_err() {
+                return Picture::Missing;
+            }
+            match self.0.len() {
+                7.. => Picture::Shown(Image { handle: ImageHandle(key.len() as u64), width: 20, height: 30 }),
+                _ => Picture::TooSmall,
+            }
+        }
+    }
+
+    #[test]
+    fn a_sink_reads_the_bytes_it_needs_and_can_be_stopped() {
+        let mut sink: Box<dyn ImageSink> = Box::new(Keep(Vec::new()));
+        let shown = sink.picture(b"#cover.png", &mut Bytes, &mut || false);
+        assert_eq!(shown, Picture::Shown(Image { handle: ImageHandle(10), width: 20, height: 30 }));
+        let mut polls = 0;
+        let stopped = sink.picture(b"#cover.png", &mut Bytes, &mut || {
+            polls += 1;
+            polls > 1
+        });
+        assert_eq!(stopped, Picture::Missing);
+        sink.start_part();
     }
 }

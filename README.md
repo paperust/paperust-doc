@@ -21,7 +21,11 @@ repository.
   layout, where a paginator may lay out the complete lines of a long block; else nothing), `Image` (an
   `ImageHandle` and the size shown), `Anchor` (an id something refers to, unique within one file),
   `Chapter` (the open block starts a chapter of this title, on the page of its first line),
-  `PageBreak` and `BlockEnd`.
+  `ChapterStart` (a chapter starts here, or on the page a `PageBreak` right after opens; one that
+  starts on the page of the last is the same chapter), `TitleStart` and `TitleEnd` (the words
+  between them name the last chapter if it has no title yet), `EmptyLine` (the next line starts
+  one line lower), `Marker` (one word the source makes, spaces included, such as the placeholder
+  of a picture that cannot be shown), `PageBreak` and `BlockEnd`.
 - `Located`: an event with the `SourcePos` it comes from, `{ spine: u16, byte: u32 }`: a file of
   the book in reading order and a byte offset in the parser's decoded input of it (after
   transcoding and normalization). Positions never go backwards within a source; they do not
@@ -29,8 +33,15 @@ repository.
   the parsers' version is the same. A source cuts longer text into runs of at most 256 bytes,
   each with its own position, so the page of any word can be found by its position.
 - `EventSource`: a pulled stream. `next_event` lends the text of an event until the next pull
-  (no copy on the parser's side), `pause` lets the source close its file and free its buffers
-  between batches, and `progress` tells how much of the input is read.
+  (no copy on the parser's side), `next_event_or_abort` is the same pull for a consumer that can
+  be asked to stop (a source polls it while an event takes long and then returns `Interrupted`,
+  staying where it was), `pause` lets the source close its file and free its buffers between
+  batches, and `progress` tells how much of the input is read.
+- `ImageSink`: pictures without an image decoder in the parser. The application implements it
+  (converting and caching the pictures of a book for the page size it was built with); a source
+  hands it the key of a picture and its `PictureBytes`, which the sink reads only if it has no
+  conversion yet, and gets back a `Picture`: `Shown` with the `Image` to emit, `TooSmall`, or
+  `Missing`, for which the source emits a placeholder.
 
 ## Limits and security
 
