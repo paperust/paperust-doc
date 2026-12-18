@@ -106,7 +106,9 @@ every pull request, on this checkout alone, without the sibling repositories.
 ## Test data
 
 None: the unit tests and the example above build their events in memory. The events of real
-books are tested where they are made, in paperust-formats, and laid out in paperust-layout.
+books are tested where they are made, in paperust-formats, and laid out by the page tests of
+[paperust-app](https://github.com/paperust/paperust/tree/main/crates/paperust-app), which pair
+the formats with the paginator of paperust-layout.
 
 ## Paperust dependencies
 
