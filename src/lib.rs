@@ -407,6 +407,23 @@ pub trait EventSource {
 
     /// How much of its input the source has read.
     fn progress(&self) -> Progress;
+
+    /// Starts the stream at the first file of the book from `spine` on, before the first pull: the
+    /// events from then on are those the whole stream gives from the first event of that file
+    /// (the first file from `spine` on that has events), except that the state the files before
+    /// left (a direction, a style) is not carried over, since each file starts afresh; a source
+    /// that has a `Language` for the whole book gives it first. A consumer such as a page layout
+    /// that starts each file afresh too (on a new page, with the direction left to right) then
+    /// gets from it what it would get from the whole stream, so a book can be laid out again from
+    /// a file without the files before it: a checkpoint at the start of a file, which needs no
+    /// state of the source. A `spine` past the last file ends the stream.
+    ///
+    /// The default supports only the start of the book (`spine` 0, before any pull) and is
+    /// [`io::ErrorKind::Unsupported`] otherwise: a source whose files depend on each other, or that
+    /// has one file, keeps it.
+    fn seek_part(&mut self, spine: u16) -> io::Result<()> {
+        if spine == 0 { Ok(()) } else { Err(io::Error::from(io::ErrorKind::Unsupported)) }
+    }
 }
 
 impl<S: EventSource + ?Sized> EventSource for Box<S> {
@@ -424,6 +441,10 @@ impl<S: EventSource + ?Sized> EventSource for Box<S> {
 
     fn progress(&self) -> Progress {
         (**self).progress()
+    }
+
+    fn seek_part(&mut self, spine: u16) -> io::Result<()> {
+        (**self).seek_part(spine)
     }
 }
 
@@ -494,6 +515,13 @@ mod tests {
         assert_eq!(words.first().map(String::as_str), Some("word9"));
         assert_eq!(words.len(), 10);
         assert_eq!(source.progress(), Progress { done: 10, total: 10 });
+    }
+
+    #[test]
+    fn a_source_starts_only_at_the_start_of_the_book_by_default() {
+        let mut source: Box<dyn EventSource> = Box::new(Counting { buffer: Vec::new(), left: 2 });
+        assert!(source.seek_part(0).is_ok());
+        assert_eq!(source.seek_part(1).unwrap_err().kind(), io::ErrorKind::Unsupported);
     }
 
     #[test]
