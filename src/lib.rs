@@ -126,6 +126,27 @@ pub enum Align {
     Justify,
 }
 
+/// The space around the lines of a block, in pixels of the page: the margins and paddings of a
+/// style sheet, which a source resolves to pixels with the size of 1em it is given (HTML: the
+/// line height of the font). Nested elements add theirs up in the source; blocks themselves do
+/// not nest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct Insets {
+    /// Space above the first line of the block.
+    pub top: u16,
+    /// Space below the last line of the block, before the space between paragraphs.
+    pub bottom: u16,
+    /// Space left of the lines.
+    pub left: u16,
+    /// Space right of the lines.
+    pub right: u16,
+}
+
+impl Insets {
+    /// No space.
+    pub const ZERO: Self = Self { top: 0, bottom: 0, left: 0, right: 0 };
+}
+
 /// A block as it opens: its role and the style the source gives it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Block {
@@ -133,11 +154,23 @@ pub struct Block {
     pub role: Role,
     /// The alignment the source asks for.
     pub align: Align,
+    /// The space around its lines.
+    pub insets: Insets,
 }
 
 impl Block {
     /// A paragraph aligned as the reader's setting says.
-    pub const PARAGRAPH: Self = Self { role: Role::Paragraph, align: Align::Default };
+    pub const PARAGRAPH: Self = Self::new(Role::Paragraph, Align::Default);
+
+    /// A block of `role` aligned by `align`, without insets.
+    pub const fn new(role: Role, align: Align) -> Self {
+        Self { role, align, insets: Insets::ZERO }
+    }
+
+    /// The same block with these insets.
+    pub const fn with_insets(self, insets: Insets) -> Self {
+        Self { insets, ..self }
+    }
 }
 
 /// The style of a run of words.
@@ -206,7 +239,8 @@ pub enum Event<'a> {
     /// The direction of the open block, all of it, and of every later block, until the next
     /// `Direction`.
     Direction(Direction),
-    /// A block opens.
+    /// A block opens. Its insets apply to its lines: `top` once, before its first line, `left`
+    /// and `right` to every line, `bottom` after its last line when it ends.
     BlockStart(Block),
     /// Words in one style, at most [`MAX_RUN_BYTES`] bytes. Words are separated by spaces
     /// (U+0020); leading, trailing and repeated spaces separate nothing more. The end of a run
@@ -224,6 +258,10 @@ pub enum Event<'a> {
     },
     /// The next words start a new line of the open block, without the space between blocks.
     LineBreak,
+    /// The space below the open block, in pixels, from now on: the `bottom` of its
+    /// [`Insets`], as elements that end in it add theirs (HTML: the largest bottom margin and the
+    /// sum of the bottom paddings of the elements that ended since the block started).
+    SpaceBelow(u16),
     /// A line of the source ends, as a single line break of Markdown does. Inside a block it
     /// separates words as a space does and moves nothing on the page; a paginator that lays out
     /// a long block by its complete lines as the block grows may do so here. Outside a block, or
@@ -392,6 +430,15 @@ mod tests {
         assert!(SourcePos::new(0, 9_999) < SourcePos::new(1, 0));
         assert!(SourcePos::new(1, 4) < SourcePos::new(1, 5));
         assert_eq!(SourcePos::default(), SourcePos::START);
+    }
+
+    #[test]
+    fn blocks_start_without_insets() {
+        assert_eq!(Block::PARAGRAPH.insets, Insets::ZERO);
+        assert_eq!(Block::default(), Block::PARAGRAPH);
+        let insets = Insets { top: 1, bottom: 2, left: 3, right: 4 };
+        let quote = Block::new(Role::Quote, Align::Left).with_insets(insets);
+        assert_eq!((quote.role, quote.align, quote.insets), (Role::Quote, Align::Left, insets));
     }
 
     #[test]
