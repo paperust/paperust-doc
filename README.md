@@ -42,8 +42,9 @@ repository.
 - `ImageSink`: pictures without an image decoder in the parser. The application implements it
   (converting and caching the pictures of a book for the page size it was built with); a source
   hands it the key of a picture and its `PictureBytes`, which the sink reads only if it has no
-  conversion yet, and gets back a `Picture`: `Shown` with the `Image` to emit, `TooSmall`, or
-  `Missing`, for which the source emits a placeholder.
+  conversion yet, and gets back a `Picture`: `Shown` with the `Image` to emit, `TooSmall`,
+  `Missing` (broken for good: the source emits a placeholder) or `Unavailable` (a failure that
+  may pass, such as a failing card or a stop: the source fails and asks again at its next pull).
 
 ## Limits and security
 
