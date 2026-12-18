@@ -40,7 +40,10 @@ repository.
   (no copy on the parser's side), `next_event_or_abort` is the same pull for a consumer that can
   be asked to stop (a source polls it while an event takes long and then returns `Interrupted`,
   staying where it was), `pause` lets the source close its file and free its buffers between
-  batches, and `progress` tells how much of the input is read.
+  batches, `progress` tells how much of the input is read, and `seek_part` starts the stream at a
+  later file of the book before the first pull, for a source whose files each start afresh (the
+  documents of an EPUB book): a checkpoint at the start of a file, which needs no state of the
+  source, so a layout can go on from a file without those before it.
 - `ImageSink`: pictures without an image decoder in the parser. The application implements it
   (converting and caching the pictures of a book for the page size it was built with); a source
   hands it the key of a picture and its `PictureBytes`, which the sink reads only if it has no
