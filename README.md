@@ -14,7 +14,9 @@ repository.
 
 ## Features
 
-- `Event`: `Language` (a BCP 47 tag of the text that follows), `Direction`, `BlockStart` (a
+- `Event`: `Language` (a BCP 47 tag of the text that follows), `Direction` (`Ltr` and `Rtl`
+  as a source says, or `Auto`, each paragraph's from its first strong letter, what a book has
+  before any `Direction`), `BlockStart` (a
   `Block` with its `Role`, `Align` and `Insets`: the margins and paddings around its lines, in
   pixels; its first-line `indent` in pixels, or the reader's setting; and `break_before`, a page
   that a style sheet starts before it unless the page is empty), `Run` (NFC words separated by spaces, in one `InlineStyle`, at most `MAX_RUN_BYTES`
