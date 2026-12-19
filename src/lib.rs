@@ -149,7 +149,7 @@ impl Insets {
 }
 
 /// A block as it opens: its role and the style the source gives it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Block {
     /// What the block is.
     pub role: Role,
@@ -157,20 +157,53 @@ pub struct Block {
     pub align: Align,
     /// The space around its lines.
     pub insets: Insets,
+    /// The first-line indent the source asks for, in pixels of the page (0: none); `None` for
+    /// the reader's setting. A centred block is not indented either way.
+    pub indent: Option<u16>,
+    /// The block starts a page (a style sheet's `break-before: page`), unless the page is still
+    /// empty. Unlike [`Event::PageBreak`], it never ends a part of the book.
+    pub break_before: bool,
 }
 
 impl Block {
     /// A paragraph aligned as the reader's setting says.
     pub const PARAGRAPH: Self = Self::new(Role::Paragraph, Align::Default);
 
-    /// A block of `role` aligned by `align`, without insets.
+    /// A block of `role` aligned by `align`, without insets, indented by the reader's setting.
     pub const fn new(role: Role, align: Align) -> Self {
-        Self { role, align, insets: Insets::ZERO }
+        Self { role, align, insets: Insets::ZERO, indent: None, break_before: false }
     }
 
     /// The same block with these insets.
     pub const fn with_insets(self, insets: Insets) -> Self {
         Self { insets, ..self }
+    }
+
+    /// The same block with this first-line indent (`None`: the reader's setting).
+    pub const fn with_indent(self, indent: Option<u16>) -> Self {
+        Self { indent, ..self }
+    }
+
+    /// The same block, starting a page or not.
+    pub const fn with_break_before(self, break_before: bool) -> Self {
+        Self { break_before, ..self }
+    }
+}
+
+/// The debug form shows `indent` and `break_before` only when they are set, so that a block
+/// without them reads as it did before they came, and the digests that sources keep of their
+/// events stay as they were.
+impl std::fmt::Debug for Block {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut block = f.debug_struct("Block");
+        block.field("role", &self.role).field("align", &self.align).field("insets", &self.insets);
+        if let Some(indent) = self.indent {
+            block.field("indent", &indent);
+        }
+        if self.break_before {
+            block.field("break_before", &true);
+        }
+        block.finish()
     }
 }
 
@@ -457,6 +490,21 @@ mod tests {
         assert!(SourcePos::new(0, 9_999) < SourcePos::new(1, 0));
         assert!(SourcePos::new(1, 4) < SourcePos::new(1, 5));
         assert_eq!(SourcePos::default(), SourcePos::START);
+    }
+
+    #[test]
+    fn a_block_prints_its_indent_and_page_break_only_when_set() {
+        let block = Block::new(Role::Quote, Align::Left);
+        assert_eq!(
+            format!("{block:?}"),
+            "Block { role: Quote, align: Left, insets: Insets { top: 0, bottom: 0, left: 0, right: 0 } }"
+        );
+        let block = block.with_indent(Some(0)).with_break_before(true);
+        assert_eq!(
+            format!("{block:?}"),
+            "Block { role: Quote, align: Left, insets: Insets { top: 0, bottom: 0, left: 0, right: 0 }, \
+             indent: 0, break_before: true }"
+        );
     }
 
     #[test]

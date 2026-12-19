@@ -16,7 +16,8 @@ repository.
 
 - `Event`: `Language` (a BCP 47 tag of the text that follows), `Direction`, `BlockStart` (a
   `Block` with its `Role`, `Align` and `Insets`: the margins and paddings around its lines, in
-  pixels), `Run` (NFC words separated by spaces, in one `InlineStyle`, at most `MAX_RUN_BYTES`
+  pixels; its first-line `indent` in pixels, or the reader's setting; and `break_before`, a page
+  that a style sheet starts before it unless the page is empty), `Run` (NFC words separated by spaces, in one `InlineStyle`, at most `MAX_RUN_BYTES`
   (256) bytes, with `glue` to continue the word of the run before), `LineBreak`, `SpaceBelow`
   (the space below the open block from now on, as the elements that end in it add theirs),
   `SoftBreak` (a line of the source ends: inside a block a space to the layout, where a paginator
