@@ -231,10 +231,13 @@ impl InlineStyle {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Direction {
     /// Left to right.
-    #[default]
     Ltr,
     /// Right to left.
     Rtl,
+    /// That of the text: a paginator takes each paragraph's from its first strong letter (the
+    /// rules P2 and P3 of bidi). What a book has before any `Direction`.
+    #[default]
+    Auto,
 }
 
 /// A picture the source handed to an image sink, which named it by this handle. The paginator
