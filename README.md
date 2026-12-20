@@ -33,7 +33,11 @@ repository.
   starts on the page of the last is the same chapter), `TitleStart` and `TitleEnd` (the words
   between them name the last chapter if it has no title yet), `EmptyLine` (the next line starts
   one line lower), `Marker` (one word the source makes, spaces included, such as the placeholder
-  of a picture that cannot be shown), `PageBreak` and `BlockEnd`.
+  of a picture that cannot be shown), `PageBreak`, `BlockEnd`, and the notes: `NoteRef` (the
+  words just before are a reference to a note, named by its file and id), `NoteStart` and
+  `NoteEnd` (the body of a note between them, which a paginator does not lay out; a source that
+  leaves note bodies out of the flow emits the two right after each other, so a consumer still
+  learns where each note is).
 - `Located`: an event with the `SourcePos` it comes from, `{ spine: u16, byte: u32 }`: a file of
   the book in reading order and a byte offset in the parser's decoded input of it (after
   transcoding and normalization). Positions never go backwards within a source; they do not
@@ -49,7 +53,13 @@ repository.
   batches, `progress` tells how much of the input is read, and `seek_part` starts the stream at a
   later file of the book before the first pull, for a source whose files each start afresh (the
   documents of an EPUB book): a checkpoint at the start of a file, which needs no state of the
-  source, so a layout can go on from a file without those before it.
+  source, so a layout can go on from a file without those before it. `select_note` makes the
+  stream give the body of one note (any element with its id becomes a note body), starting near
+  it when an index of the notes knows where it is.
+- `NoteId`: a note as a reference names it, the file and the 64-bit FNV-1a hash of its id.
+  `NoteEvents`: the events of one note of a stream, as a document of their own (with the
+  language and direction before it, without the page breaks and chapters inside it), for a
+  reader to lay out and show the note alone.
 - `ImageSink`: pictures without an image decoder in the parser. The application implements it
   (converting and caching the pictures of a book for the page size it was built with); a source
   hands it the key of a picture and its `PictureBytes`, which the sink reads only if it has no
@@ -59,8 +69,9 @@ repository.
 
 ## Limits and security
 
-- The crate holds no data of its own and allocates nothing. A run is at most 256 bytes, so a
-  consumer's copy of one is bounded.
+- The crate holds no data of its own and allocates nothing, but `NoteEvents`, which copies the
+  text of each event it lends (at most 256 bytes for a run, an id or a tag as long as the source
+  gives it). A run is at most 256 bytes, so a consumer's copy of one is bounded.
 - `Run` text is bytes that should be UTF-8; consumers decode it leniently, so a broken parser or
   file never makes them fail.
 - `unsafe_code = "forbid"` for the whole workspace (`[workspace.lints]` in `Cargo.toml`). The crate
