@@ -424,6 +424,48 @@ pub enum Event<'a> {
     PageBreak,
     /// The open block closes.
     BlockEnd,
+    /// The words of the runs right before are a reference to a note (a footnote, an endnote):
+    /// the element with the id `id` in the file `spine` of the book. A paginator marks the last
+    /// word it took with it, so that the reader can show the note; a reference without words
+    /// before it in its block marks nothing. A source emits it after the reference's words,
+    /// when it knows that they were one (the text of a link is a number).
+    NoteRef {
+        /// The file of the book the note is in, in reading order.
+        spine: u16,
+        /// The id of the note in that file, borrowed from the source until the next pull.
+        id: &'a str,
+    },
+    /// The body of a note with this id starts: its events up to [`Event::NoteEnd`] are not of
+    /// the flow of the text, and a paginator lays out none of them. A source that leaves the
+    /// bodies of notes out of the flow (an EPUB footnote, the notes of an FB2 book) emits the
+    /// two events right after each other, so that a consumer still learns where each note is;
+    /// [`EventSource::select_note`] gives the body of one between them.
+    NoteStart(&'a str),
+    /// The body of the note that [`Event::NoteStart`] began ends.
+    NoteEnd,
+}
+
+/// A note of a book, as a reference names it: the file it is in and the 64-bit FNV-1a hash of
+/// its id ([`NoteId::hash`]). Ids are unique within one file of the book, so the pair names one
+/// note; a hash keeps it in 10 bytes, without the text of the id, for the pages that store it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct NoteId {
+    /// The file of the book, in reading order.
+    pub spine: u16,
+    /// The hash of the id.
+    pub id: u64,
+}
+
+impl NoteId {
+    /// The note with the id `id` in the file `spine`.
+    pub fn new(spine: u16, id: &str) -> Self {
+        Self { spine, id: Self::hash(id.as_bytes()) }
+    }
+
+    /// The 64-bit FNV-1a hash of an id: what [`NoteId::id`] holds.
+    pub fn hash(id: &[u8]) -> u64 {
+        id.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+    }
 }
 
 /// An event with the position in the source it comes from: for a run, its first byte; for the
@@ -536,6 +578,21 @@ pub trait EventSource {
     fn seek_part(&mut self, spine: u16) -> io::Result<()> {
         if spine == 0 { Ok(()) } else { Err(io::Error::from(io::ErrorKind::Unsupported)) }
     }
+
+    /// Makes the stream give the body of the note `note`, before the first pull: the stream is
+    /// that of [`EventSource::seek_part`] at `note.spine`, in which the element whose id hashes
+    /// to `note.id` is a note body ([`Event::NoteStart`] … [`Event::NoteEnd`]) whatever it is
+    /// (the target of a link whose text is a number may be any element), with its events
+    /// between the two, also where the stream leaves the bodies of notes out of the flow. `at`
+    /// is where an earlier stream had that note's `NoteStart` in the file, if it is known: a
+    /// source may start reading there, leaving out the events before. [`NoteEvents`] takes the
+    /// note out of the stream.
+    ///
+    /// The default is [`io::ErrorKind::Unsupported`]: a source without notes has none to give.
+    fn select_note(&mut self, note: NoteId, at: Option<u32>) -> io::Result<()> {
+        let _ = (note, at);
+        Err(io::Error::from(io::ErrorKind::Unsupported))
+    }
 }
 
 impl<S: EventSource + ?Sized> EventSource for Box<S> {
@@ -557,6 +614,192 @@ impl<S: EventSource + ?Sized> EventSource for Box<S> {
 
     fn seek_part(&mut self, spine: u16) -> io::Result<()> {
         (**self).seek_part(spine)
+    }
+
+    fn select_note(&mut self, note: NoteId, at: Option<u32>) -> io::Result<()> {
+        (**self).select_note(note, at)
+    }
+}
+
+/// Where [`NoteEvents`] is in the stream of its source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NotePhase {
+    /// Before the note: the events are dropped, but for the language and the direction.
+    Before,
+    /// In the note, inside this many note bodies (the note's own and those nested in it).
+    In(u32),
+    /// After the note, or at the end of a stream without it.
+    Done,
+}
+
+/// The events of one note of a stream, as a document of their own: the events of its body
+/// between its [`Event::NoteStart`] and [`Event::NoteEnd`], without those two, the page breaks
+/// and the chapters, anchors and titles inside it, and with the `Language` and `Direction`
+/// events before it, which still hold for it. A paginator lays them out as it lays out a book,
+/// for a reader to show the note alone. A stream without the note gives no events.
+///
+/// The source is usually one that [`EventSource::select_note`] set to the note; the events
+/// keep their positions in it. The text of each event is copied once (at most
+/// [`MAX_RUN_BYTES`] for a run), so that the events between are dropped without lending them.
+pub struct NoteEvents<S> {
+    source: S,
+    note: NoteId,
+    phase: NotePhase,
+    /// The note's `NoteStart` came.
+    found: bool,
+    /// The text of the event lent last.
+    text: Vec<u8>,
+}
+
+impl<S: EventSource> NoteEvents<S> {
+    /// The note `note` of the stream of `source`.
+    pub fn new(source: S, note: NoteId) -> Self {
+        Self { source, note, phase: NotePhase::Before, found: false, text: Vec::new() }
+    }
+
+    /// The source.
+    pub fn source(&self) -> &S {
+        &self.source
+    }
+
+    /// The source, to change.
+    pub fn source_mut(&mut self) -> &mut S {
+        &mut self.source
+    }
+
+    /// Whether the note was found in the stream, so far.
+    pub fn found(&self) -> bool {
+        self.found
+    }
+
+    /// Whether the event at `pos`, its text in `self.text`, belongs to the note's events, moving on
+    /// through the stream.
+    fn keeps(&mut self, pos: SourcePos, event: &Event) -> bool {
+        match (self.phase, event) {
+            (NotePhase::Before, Event::NoteStart(_)) => {
+                if (NoteId { spine: pos.spine, id: NoteId::hash(&self.text) }) == self.note {
+                    (self.phase, self.found) = (NotePhase::In(1), true);
+                }
+                false
+            }
+            (NotePhase::Before, Event::Language(_) | Event::Direction(_)) => true,
+            (NotePhase::In(depth), Event::NoteStart(_)) => {
+                self.phase = NotePhase::In(depth + 1);
+                true
+            }
+            (NotePhase::In(depth), Event::NoteEnd) => {
+                self.phase = if depth > 1 { NotePhase::In(depth - 1) } else { NotePhase::Done };
+                depth > 1
+            }
+            (
+                NotePhase::In(_),
+                Event::PageBreak
+                | Event::Chapter(_)
+                | Event::ChapterStart
+                | Event::TitleStart
+                | Event::TitleEnd
+                | Event::Anchor(_),
+            ) => false,
+            (NotePhase::In(_), _) => true,
+            (NotePhase::Before | NotePhase::Done, _) => false,
+        }
+    }
+}
+
+/// The event without its text, which goes to `text`.
+fn detach(event: Event<'_>, text: &mut Vec<u8>) -> Event<'static> {
+    text.clear();
+    let mut keep = |bytes: &[u8]| text.extend_from_slice(bytes);
+    match event {
+        Event::Language(tag) => {
+            keep(tag.as_bytes());
+            Event::Language("")
+        }
+        Event::Run { text, style, glue } => {
+            keep(text);
+            Event::Run { text: &[], style, glue }
+        }
+        Event::Marker { text, style } => {
+            keep(text);
+            Event::Marker { text: &[], style }
+        }
+        Event::Anchor(id) => {
+            keep(id.as_bytes());
+            Event::Anchor("")
+        }
+        Event::Chapter(title) => {
+            keep(title.as_bytes());
+            Event::Chapter("")
+        }
+        Event::NoteRef { spine, id } => {
+            keep(id.as_bytes());
+            Event::NoteRef { spine, id: "" }
+        }
+        Event::NoteStart(id) => {
+            keep(id.as_bytes());
+            Event::NoteStart("")
+        }
+        Event::Direction(direction) => Event::Direction(direction),
+        Event::BlockStart(block) => Event::BlockStart(block),
+        Event::LineBreak => Event::LineBreak,
+        Event::SpaceBelow(bottom) => Event::SpaceBelow(bottom),
+        Event::SoftBreak => Event::SoftBreak,
+        Event::Image(image) => Event::Image(image),
+        Event::ChapterStart => Event::ChapterStart,
+        Event::TitleStart => Event::TitleStart,
+        Event::TitleEnd => Event::TitleEnd,
+        Event::EmptyLine => Event::EmptyLine,
+        Event::PageBreak => Event::PageBreak,
+        Event::BlockEnd => Event::BlockEnd,
+        Event::NoteEnd => Event::NoteEnd,
+    }
+}
+
+/// The event that [`detach`] took the text of, with the text again.
+fn attach<'a>(event: Event<'static>, text: &'a [u8]) -> Event<'a> {
+    // The text of a `str` event came from a `str`.
+    let str = || std::str::from_utf8(text).unwrap_or_default();
+    match event {
+        Event::Language(_) => Event::Language(str()),
+        Event::Run { style, glue, .. } => Event::Run { text, style, glue },
+        Event::Marker { style, .. } => Event::Marker { text, style },
+        Event::Anchor(_) => Event::Anchor(str()),
+        Event::Chapter(_) => Event::Chapter(str()),
+        Event::NoteRef { spine, .. } => Event::NoteRef { spine, id: str() },
+        Event::NoteStart(_) => Event::NoteStart(str()),
+        other => other,
+    }
+}
+
+impl<S: EventSource> EventSource for NoteEvents<S> {
+    fn next_event(&mut self) -> io::Result<Option<Located<'_>>> {
+        self.next_event_or_abort(&mut || false)
+    }
+
+    fn next_event_or_abort(&mut self, should_abort: &mut dyn FnMut() -> bool) -> io::Result<Option<Located<'_>>> {
+        let (pos, event) = loop {
+            if self.phase == NotePhase::Done {
+                return Ok(None);
+            }
+            let Some(Located { pos, event }) = self.source.next_event_or_abort(should_abort)? else {
+                self.phase = NotePhase::Done;
+                return Ok(None);
+            };
+            let event = detach(event, &mut self.text);
+            if self.keeps(pos, &event) {
+                break (pos, event);
+            }
+        };
+        Ok(Some(Located { pos, event: attach(event, &self.text) }))
+    }
+
+    fn pause(&mut self) {
+        self.source.pause();
+        self.text = Vec::new();
+    }
+
+    fn progress(&self) -> Progress {
+        self.source.progress()
     }
 }
 
@@ -679,6 +922,103 @@ mod tests {
         });
         assert!(matches!(first, Ok(Some(Located { event: Event::Run { text: b"word1", .. }, .. }))));
         assert_eq!(polls, 0, "the default does not poll");
+    }
+
+    /// Events from a script, each lent from a buffer that the next pull overwrites.
+    struct Script {
+        events: Vec<(u32, Event<'static>)>,
+        next: usize,
+        buffer: Vec<u8>,
+    }
+
+    impl EventSource for Script {
+        fn next_event(&mut self) -> io::Result<Option<Located<'_>>> {
+            let Some((byte, event)) = self.events.get(self.next).copied() else { return Ok(None) };
+            self.next += 1;
+            let event = detach(event, &mut self.buffer);
+            Ok(Some(Located { pos: SourcePos::new(1, byte), event: attach(event, &self.buffer) }))
+        }
+
+        fn progress(&self) -> Progress {
+            Progress { done: self.next as u64, total: self.events.len() as u64 }
+        }
+    }
+
+    fn run(text: &'static str) -> Event<'static> {
+        Event::Run { text: text.as_bytes(), style: InlineStyle::REGULAR, glue: false }
+    }
+
+    fn note_events(note: &str) -> (Vec<String>, bool) {
+        let events = vec![
+            (0, Event::Language("en")),
+            (1, Event::BlockStart(Block::PARAGRAPH)),
+            (2, run("Text")),
+            (3, run("1")),
+            (3, Event::NoteRef { spine: 1, id: "n1" }),
+            (4, Event::BlockEnd),
+            (5, Event::NoteStart("n0")),
+            (5, Event::NoteEnd),
+            (6, Event::Direction(Direction::Rtl)),
+            (7, Event::NoteStart("n1")),
+            (8, Event::ChapterStart),
+            (8, Event::TitleStart),
+            (9, Event::BlockStart(Block::PARAGRAPH)),
+            (10, run("Note")),
+            (11, Event::Anchor("x")),
+            (12, Event::NoteStart("inner")),
+            (13, run("nested")),
+            (14, Event::NoteEnd),
+            (15, Event::PageBreak),
+            (16, run("end")),
+            (17, Event::BlockEnd),
+            (18, Event::NoteEnd),
+            (19, run("after")),
+        ];
+        let script = Script { events, next: 0, buffer: Vec::new() };
+        let mut note = NoteEvents::new(script, NoteId::new(1, note));
+        let mut out = Vec::new();
+        while let Some(Located { pos, event }) = note.next_event().unwrap() {
+            out.push(format!("{} {event:?}", pos.byte));
+        }
+        (out, note.found())
+    }
+
+    /// The events of a note are those of its body, with the language and direction before it,
+    /// without its chapters, anchors and page breaks; nested notes stay as they are.
+    #[test]
+    fn the_events_of_one_note() {
+        let (note, found) = note_events("n1");
+        assert!(found);
+        let shown: Vec<&str> = note.iter().map(String::as_str).collect();
+        assert_eq!(
+            shown,
+            [
+                "0 Language(\"en\")",
+                "6 Direction(Rtl)",
+                "9 BlockStart(Block { role: Paragraph, align: Default, insets: Insets { top: 0, bottom: 0, left: 0, right: 0 } })",
+                "10 Run { text: [78, 111, 116, 101], style: InlineStyle { bold: false, italic: false }, glue: false }",
+                "12 NoteStart(\"inner\")",
+                "13 Run { text: [110, 101, 115, 116, 101, 100], style: InlineStyle { bold: false, italic: false }, glue: false }",
+                "14 NoteEnd",
+                "16 Run { text: [101, 110, 100], style: InlineStyle { bold: false, italic: false }, glue: false }",
+                "17 BlockEnd",
+            ]
+        );
+        // A note left out of the flow has no events; one that is not there neither.
+        assert_eq!(note_events("n0"), (vec!["0 Language(\"en\")".to_string()], true));
+        let (missing, found) = note_events("missing");
+        assert_eq!((missing.len(), found), (2, false), "the language and the direction only");
+    }
+
+    #[test]
+    fn notes_are_named_by_their_file_and_the_hash_of_their_id() {
+        assert_eq!(NoteId::hash(b""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(NoteId::hash(b"a"), 0xaf63_dc4c_8601_ec8c);
+        assert_eq!(NoteId::new(2, "n1"), NoteId { spine: 2, id: NoteId::hash(b"n1") });
+        assert_ne!(NoteId::new(2, "n1"), NoteId::new(3, "n1"));
+        let mut source: Box<dyn EventSource> = Box::new(Counting { buffer: Vec::new(), left: 1 });
+        let unsupported = source.select_note(NoteId::new(0, "n1"), Some(4)).unwrap_err();
+        assert_eq!(unsupported.kind(), io::ErrorKind::Unsupported);
     }
 
     /// The bytes of a picture, written in two pieces, stopped at the second poll.
