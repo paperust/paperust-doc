@@ -208,11 +208,11 @@ impl Block {
     }
 }
 
-/// The debug form shows `indent`, `break_before`, `size` and `line_height` only when they are
-/// set, so that a block without them reads as it did before they came, and the digests that
-/// sources keep of their events stay as they were.
 impl std::fmt::Debug for Block {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `indent`, `break_before`, `size` and `line_height` only when they are set, so that a
+        // block without them reads as it did before they came, and the digests that sources
+        // keep of their events stay as they were.
         let mut block = f.debug_struct("Block");
         block.field("role", &self.role).field("align", &self.align).field("insets", &self.insets);
         if let Some(indent) = self.indent {
@@ -245,11 +245,26 @@ pub struct InlineStyle {
     /// Small capitals (a style sheet's `font-variant: small-caps`): lowercase letters are drawn
     /// as capitals of a smaller size.
     pub small_caps: bool,
+    /// Raised or lowered from the baseline of the line (`<sup>`, `<sub>`).
+    pub baseline: Baseline,
+}
+
+/// Where a run sits against the baseline of its line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Baseline {
+    /// On the baseline.
+    #[default]
+    Normal,
+    /// Raised, as a superscript.
+    Super,
+    /// Lowered, as a subscript.
+    Sub,
 }
 
 impl InlineStyle {
     /// Neither bold nor italic.
-    pub const REGULAR: Self = Self { bold: false, italic: false, size: 100, small_caps: false };
+    pub const REGULAR: Self =
+        Self { bold: false, italic: false, size: 100, small_caps: false, baseline: Baseline::Normal };
     /// Bold.
     pub const BOLD: Self = Self { bold: true, ..Self::REGULAR };
     /// Italic.
@@ -263,17 +278,16 @@ impl InlineStyle {
     }
 }
 
-/// Regular text at the size of its block.
 impl Default for InlineStyle {
     fn default() -> Self {
         Self::REGULAR
     }
 }
 
-/// The debug form shows `size` and `small_caps` only when they are not those of the block's
-/// text, so that the digests that sources keep of their events stay as they were.
 impl std::fmt::Debug for InlineStyle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // `size`, `small_caps` and `baseline` only when they are not those of the block's text,
+        // so that the digests that sources keep of their events stay as they were.
         let mut style = f.debug_struct("InlineStyle");
         style.field("bold", &self.bold).field("italic", &self.italic);
         if self.size != 100 {
@@ -281,6 +295,9 @@ impl std::fmt::Debug for InlineStyle {
         }
         if self.small_caps {
             style.field("small_caps", &true);
+        }
+        if self.baseline != Baseline::Normal {
+            style.field("baseline", &self.baseline);
         }
         style.finish()
     }
@@ -583,6 +600,8 @@ mod tests {
         assert_eq!(format!("{style:?}"), "InlineStyle { bold: false, italic: true, size: 80, small_caps: true }");
         assert_eq!(InlineStyle::default(), InlineStyle::new(false, false));
         assert_eq!(InlineStyle::default().size, 100);
+        let raised = InlineStyle { baseline: Baseline::Super, ..InlineStyle::REGULAR };
+        assert!(format!("{raised:?}").ends_with("italic: false, baseline: Super }"));
     }
 
     #[test]
