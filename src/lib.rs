@@ -163,6 +163,14 @@ pub struct Block {
     /// The block starts a page (a style sheet's `break-before: page`), unless the page is still
     /// empty. Unlike [`Event::PageBreak`], it never ends a part of the book.
     pub break_before: bool,
+    /// The font size of the block's text in percent of the reader's body text (a style sheet's
+    /// `font-size`: 150 for `1.5em` in a paragraph of the body); `None` for the size of its
+    /// role, which the paginator picks (a heading's, or the body text's). A paginator draws it
+    /// at the size of its font nearest to it.
+    pub size: Option<u16>,
+    /// The distance between the baselines of its lines in percent of its font size (a style
+    /// sheet's `line-height`: 150 for `1.5`); `None` for the line height of its font.
+    pub line_height: Option<u16>,
 }
 
 impl Block {
@@ -171,7 +179,7 @@ impl Block {
 
     /// A block of `role` aligned by `align`, without insets, indented by the reader's setting.
     pub const fn new(role: Role, align: Align) -> Self {
-        Self { role, align, insets: Insets::ZERO, indent: None, break_before: false }
+        Self { role, align, insets: Insets::ZERO, indent: None, break_before: false, size: None, line_height: None }
     }
 
     /// The same block with these insets.
@@ -188,11 +196,21 @@ impl Block {
     pub const fn with_break_before(self, break_before: bool) -> Self {
         Self { break_before, ..self }
     }
+
+    /// The same block with this font size, in percent of the body text (`None`: its role's).
+    pub const fn with_size(self, size: Option<u16>) -> Self {
+        Self { size, ..self }
+    }
+
+    /// The same block with this line height, in percent of its font size (`None`: its font's).
+    pub const fn with_line_height(self, line_height: Option<u16>) -> Self {
+        Self { line_height, ..self }
+    }
 }
 
-/// The debug form shows `indent` and `break_before` only when they are set, so that a block
-/// without them reads as it did before they came, and the digests that sources keep of their
-/// events stay as they were.
+/// The debug form shows `indent`, `break_before`, `size` and `line_height` only when they are
+/// set, so that a block without them reads as it did before they came, and the digests that
+/// sources keep of their events stay as they were.
 impl std::fmt::Debug for Block {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut block = f.debug_struct("Block");
@@ -203,28 +221,69 @@ impl std::fmt::Debug for Block {
         if self.break_before {
             block.field("break_before", &true);
         }
+        if let Some(size) = self.size {
+            block.field("size", &size);
+        }
+        if let Some(line_height) = self.line_height {
+            block.field("line_height", &line_height);
+        }
         block.finish()
     }
 }
 
 /// The style of a run of words.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InlineStyle {
     /// Bold face.
     pub bold: bool,
     /// Italic face.
     pub italic: bool,
+    /// The font size of the run in percent of its block's: 100 is the size of the block (a
+    /// style sheet's `font-size` on an element inside the block, `<small>`). A paginator draws
+    /// it at the size of its font nearest to it.
+    pub size: u16,
+    /// Small capitals (a style sheet's `font-variant: small-caps`): lowercase letters are drawn
+    /// as capitals of a smaller size.
+    pub small_caps: bool,
 }
 
 impl InlineStyle {
     /// Neither bold nor italic.
-    pub const REGULAR: Self = Self { bold: false, italic: false };
+    pub const REGULAR: Self = Self { bold: false, italic: false, size: 100, small_caps: false };
     /// Bold.
-    pub const BOLD: Self = Self { bold: true, italic: false };
+    pub const BOLD: Self = Self { bold: true, ..Self::REGULAR };
     /// Italic.
-    pub const ITALIC: Self = Self { bold: false, italic: true };
+    pub const ITALIC: Self = Self { italic: true, ..Self::REGULAR };
     /// Bold and italic.
-    pub const BOLD_ITALIC: Self = Self { bold: true, italic: true };
+    pub const BOLD_ITALIC: Self = Self { bold: true, italic: true, ..Self::REGULAR };
+
+    /// Bold, italic or neither, at the size of the block.
+    pub const fn new(bold: bool, italic: bool) -> Self {
+        Self { bold, italic, ..Self::REGULAR }
+    }
+}
+
+/// Regular text at the size of its block.
+impl Default for InlineStyle {
+    fn default() -> Self {
+        Self::REGULAR
+    }
+}
+
+/// The debug form shows `size` and `small_caps` only when they are not those of the block's
+/// text, so that the digests that sources keep of their events stay as they were.
+impl std::fmt::Debug for InlineStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut style = f.debug_struct("InlineStyle");
+        style.field("bold", &self.bold).field("italic", &self.italic);
+        if self.size != 100 {
+            style.field("size", &self.size);
+        }
+        if self.small_caps {
+            style.field("small_caps", &true);
+        }
+        style.finish()
+    }
 }
 
 /// The direction text runs in.
@@ -508,6 +567,22 @@ mod tests {
             "Block { role: Quote, align: Left, insets: Insets { top: 0, bottom: 0, left: 0, right: 0 }, \
              indent: 0, break_before: true }"
         );
+    }
+
+    /// A block shows its size and line height, a style its size and small capitals, only when
+    /// they are set, so that the event digests of before stay.
+    #[test]
+    fn sizes_print_only_when_set() {
+        let block = Block::PARAGRAPH.with_size(Some(150)).with_line_height(Some(120));
+        assert!(
+            format!("{block:?}")
+                .ends_with("insets: Insets { top: 0, bottom: 0, left: 0, right: 0 }, size: 150, line_height: 120 }")
+        );
+        assert_eq!(format!("{:?}", InlineStyle::BOLD), "InlineStyle { bold: true, italic: false }");
+        let style = InlineStyle { size: 80, small_caps: true, ..InlineStyle::ITALIC };
+        assert_eq!(format!("{style:?}"), "InlineStyle { bold: false, italic: true, size: 80, small_caps: true }");
+        assert_eq!(InlineStyle::default(), InlineStyle::new(false, false));
+        assert_eq!(InlineStyle::default().size, 100);
     }
 
     #[test]

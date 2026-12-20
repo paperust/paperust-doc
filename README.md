@@ -19,7 +19,10 @@ repository.
   before any `Direction`), `BlockStart` (a
   `Block` with its `Role`, `Align` and `Insets`: the margins and paddings around its lines, in
   pixels; its first-line `indent` in pixels, or the reader's setting; and `break_before`, a page
-  that a style sheet starts before it unless the page is empty), `Run` (NFC words separated by spaces, in one `InlineStyle`, at most `MAX_RUN_BYTES`
+  that a style sheet starts before it unless the page is empty; its font `size` in percent of the
+  body text, or its role's, and its `line_height` in percent of its size, as a style sheet gives
+  them), `Run` (NFC words separated by spaces, in one `InlineStyle`: bold, italic, a `size` in
+  percent of the block's and `small_caps`; at most `MAX_RUN_BYTES`
   (256) bytes, with `glue` to continue the word of the run before), `LineBreak`, `SpaceBelow`
   (the space below the open block from now on, as the elements that end in it add theirs),
   `SoftBreak` (a line of the source ends: inside a block a space to the layout, where a paginator
