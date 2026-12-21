@@ -37,7 +37,12 @@ repository.
   words just before are a reference to a note, named by its file and id), `NoteStart` and
   `NoteEnd` (the body of a note between them, which a paginator does not lay out; a source that
   leaves note bodies out of the flow emits the two right after each other, so a consumer still
-  learns where each note is).
+  learns where each note is), and the links: `LinkStart` (the words up to `LinkEnd` are a link
+  to a `Link`: `Internal`, an element of the book by its file and id, or the start of a file
+  for an empty id, or `External`, a URL or a file the book does not hold; a link never cuts a
+  word, and a `NoteRef` inside it makes it a reference to a note instead), `LinkEnd`, and
+  `Target` (an element of the flow with an id, which a link may lead to, whether or not
+  anything refers to it).
 - `Located`: an event with the `SourcePos` it comes from, `{ spine: u16, byte: u32 }`: a file of
   the book in reading order and a byte offset in the parser's decoded input of it (after
   transcoding and normalization). Positions never go backwards within a source; they do not
@@ -56,7 +61,8 @@ repository.
   source, so a layout can go on from a file without those before it. `select_note` makes the
   stream give the body of one note (any element with its id becomes a note body), starting near
   it when an index of the notes knows where it is.
-- `NoteId`: a note as a reference names it, the file and the 64-bit FNV-1a hash of its id.
+- `NoteId`: a note as a reference names it, the file and the 64-bit FNV-1a hash of its id; the
+  same pair names the target of an internal link.
   `NoteEvents`: the events of one note of a stream, as a document of their own (with the
   language and direction before it, without the page breaks and chapters inside it), for a
   reader to lay out and show the note alone.
