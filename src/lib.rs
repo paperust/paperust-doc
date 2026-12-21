@@ -457,6 +457,58 @@ pub enum Event<'a> {
     /// for every element of the flow with an id, at most [`MAX_RUN_BYTES`] long; unlike
     /// [`Event::Anchor`], whether or not something refers to it.
     Target(&'a str),
+    /// A table starts: rows of cells, each cell a few lines of words, up to [`Event::TableEnd`].
+    /// A block open closes first; no block opens inside a table. Tables do not nest: a source
+    /// flattens a table inside a cell into the words of that cell, and a consumer ignores a
+    /// `TableStart` while a table is open. A caption is a block of its own before or after the
+    /// table.
+    TableStart,
+    /// A row of the table starts, up to [`Event::RowEnd`].
+    RowStart,
+    /// A cell of the row starts, up to [`Event::CellEnd`]. Its content is runs, markers and line
+    /// breaks ([`Event::LineBreak`]: the paragraphs and line breaks of the cell), with the
+    /// notes, links, targets and anchors among them; a picture in a cell is its placeholder
+    /// ([`Event::Marker`]).
+    CellStart(Cell),
+    /// The cell that [`Event::CellStart`] began ends.
+    CellEnd,
+    /// The row that [`Event::RowStart`] began ends.
+    RowEnd,
+    /// The table that [`Event::TableStart`] began ends.
+    TableEnd,
+}
+
+/// A cell of a table ([`Event::CellStart`]): how many columns and rows it spans, at least one
+/// each, and whether it is a header of its column or row (HTML `th`, a cell of `thead`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Cell {
+    /// The columns the cell spans, from its own to the right.
+    pub colspan: u16,
+    /// The rows the cell spans, from its own down.
+    pub rowspan: u16,
+    /// A header cell.
+    pub header: bool,
+}
+
+impl Cell {
+    /// A cell of one column and one row, not a header.
+    pub const DATA: Self = Self { colspan: 1, rowspan: 1, header: false };
+
+    /// A header cell of one column and one row.
+    pub const HEADER: Self = Self { header: true, ..Self::DATA };
+
+    /// The cell spanning `colspan` columns and `rowspan` rows, at least one each.
+    pub const fn spanning(self, colspan: u16, rowspan: u16) -> Self {
+        let colspan = if colspan == 0 { 1 } else { colspan };
+        let rowspan = if rowspan == 0 { 1 } else { rowspan };
+        Self { colspan, rowspan, ..self }
+    }
+}
+
+impl Default for Cell {
+    fn default() -> Self {
+        Self::DATA
+    }
 }
 
 /// Where a link leads ([`Event::LinkStart`]).
@@ -800,6 +852,12 @@ fn detach(event: Event<'_>, text: &mut Vec<u8>) -> Event<'static> {
         Event::PageBreak => Event::PageBreak,
         Event::BlockEnd => Event::BlockEnd,
         Event::NoteEnd => Event::NoteEnd,
+        Event::TableStart => Event::TableStart,
+        Event::RowStart => Event::RowStart,
+        Event::CellStart(cell) => Event::CellStart(cell),
+        Event::CellEnd => Event::CellEnd,
+        Event::RowEnd => Event::RowEnd,
+        Event::TableEnd => Event::TableEnd,
     }
 }
 
@@ -1063,6 +1121,42 @@ mod tests {
         assert_eq!(note_events("n0"), (vec!["0 Language(\"en\")".to_string()], true));
         let (missing, found) = note_events("missing");
         assert_eq!((missing.len(), found), (2, false), "the language and the direction only");
+    }
+
+    /// A cell spans one column and one row at least, and a table in a note is of the note.
+    #[test]
+    fn cells_span_one_column_and_row_at_least_and_tables_stay_in_notes() {
+        assert_eq!(Cell::DATA.spanning(0, 0), Cell::DATA);
+        assert_eq!(Cell::HEADER.spanning(3, 2), Cell { colspan: 3, rowspan: 2, header: true });
+        assert_eq!(Cell::default(), Cell::DATA);
+        let events = vec![
+            (0, Event::NoteStart("n")),
+            (1, Event::TableStart),
+            (2, Event::RowStart),
+            (3, Event::CellStart(Cell::HEADER.spanning(2, 1))),
+            (4, run("head")),
+            (5, Event::CellEnd),
+            (6, Event::RowEnd),
+            (7, Event::TableEnd),
+            (8, Event::NoteEnd),
+        ];
+        let mut note = NoteEvents::new(Script { events, next: 0, buffer: Vec::new() }, NoteId::new(1, "n"));
+        let mut shown = Vec::new();
+        while let Some(Located { event, .. }) = note.next_event().unwrap() {
+            shown.push(format!("{event:?}"));
+        }
+        assert_eq!(
+            shown,
+            [
+                "TableStart",
+                "RowStart",
+                "CellStart(Cell { colspan: 2, rowspan: 1, header: true })",
+                "Run { text: [104, 101, 97, 100], style: InlineStyle { bold: false, italic: false }, glue: false }",
+                "CellEnd",
+                "RowEnd",
+                "TableEnd",
+            ]
+        );
     }
 
     /// Links and targets keep their text through a source that lends it from a buffer.
