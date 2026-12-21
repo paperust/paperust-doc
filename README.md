@@ -42,7 +42,11 @@ repository.
   for an empty id, or `External`, a URL or a file the book does not hold; a link never cuts a
   word, and a `NoteRef` inside it makes it a reference to a note instead), `LinkEnd`, and
   `Target` (an element of the flow with an id, which a link may lead to, whether or not
-  anything refers to it).
+  anything refers to it), and the tables: `TableStart`, `RowStart`, `CellStart` (a `Cell`
+  with the columns and rows it spans and whether it is a header), `CellEnd`, `RowEnd` and
+  `TableEnd`; no block opens inside a table, a cell holds runs, markers and line breaks (its
+  paragraphs), tables do not nest (a source flattens a table inside a cell into its words) and a
+  caption is a block of its own.
 - `Located`: an event with the `SourcePos` it comes from, `{ spine: u16, byte: u32 }`: a file of
   the book in reading order and a byte offset in the parser's decoded input of it (after
   transcoding and normalization). Positions never go backwards within a source; they do not
