@@ -443,11 +443,43 @@ pub enum Event<'a> {
     NoteStart(&'a str),
     /// The body of the note that [`Event::NoteStart`] began ends.
     NoteEnd,
+    /// The words of the runs and markers up to [`Event::LinkEnd`] are a link to `0`. Links do not
+    /// nest: a `LinkStart` while a link is open ends that link. A word that a link starts or ends
+    /// in belongs to the link: a source ends a link after the run of the word it is in, so that
+    /// links never cut a word. A [`Event::NoteRef`] before the `LinkEnd` makes the link a
+    /// reference to that note, whose words a consumer does not mark as a link.
+    LinkStart(Link<'a>),
+    /// The link that [`Event::LinkStart`] began ends; nothing without one.
+    LinkEnd,
+    /// An element with this id, which a link may lead to, at its markup, before what it holds.
+    /// Ids are unique within one file of the book, so a consumer keys a target on the `spine` of
+    /// its position and the hash of its id ([`NoteId`]). A source that emits targets emits one
+    /// for every element of the flow with an id, at most [`MAX_RUN_BYTES`] long; unlike
+    /// [`Event::Anchor`], whether or not something refers to it.
+    Target(&'a str),
+}
+
+/// Where a link leads ([`Event::LinkStart`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link<'a> {
+    /// An element of the book: the element with the id `id` in the file `spine` (the target of
+    /// an [`Event::Target`] of that id), or the start of the file if `id` is empty.
+    Internal {
+        /// The file of the book, in reading order.
+        spine: u16,
+        /// The id of the element in that file, borrowed from the source until the next pull.
+        id: &'a str,
+    },
+    /// A place outside the book, as the book names it (a URL such as `https://…` or `mailto:…`, or
+    /// a file the book does not hold), at most [`MAX_RUN_BYTES`] bytes.
+    External(&'a str),
 }
 
 /// A note of a book, as a reference names it: the file it is in and the 64-bit FNV-1a hash of
 /// its id ([`NoteId::hash`]). Ids are unique within one file of the book, so the pair names one
 /// note; a hash keeps it in 10 bytes, without the text of the id, for the pages that store it.
+/// The same pair names the target of an internal link ([`Link::Internal`], [`Event::Target`]):
+/// any element of the book with an id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct NoteId {
     /// The file of the book, in reading order.
@@ -698,7 +730,10 @@ impl<S: EventSource> NoteEvents<S> {
                 | Event::ChapterStart
                 | Event::TitleStart
                 | Event::TitleEnd
-                | Event::Anchor(_),
+                | Event::Anchor(_)
+                | Event::Target(_)
+                | Event::LinkStart(_)
+                | Event::LinkEnd,
             ) => false,
             (NotePhase::In(_), _) => true,
             (NotePhase::Before | NotePhase::Done, _) => false,
@@ -739,6 +774,19 @@ fn detach(event: Event<'_>, text: &mut Vec<u8>) -> Event<'static> {
             keep(id.as_bytes());
             Event::NoteStart("")
         }
+        Event::LinkStart(Link::Internal { spine, id }) => {
+            keep(id.as_bytes());
+            Event::LinkStart(Link::Internal { spine, id: "" })
+        }
+        Event::LinkStart(Link::External(url)) => {
+            keep(url.as_bytes());
+            Event::LinkStart(Link::External(""))
+        }
+        Event::Target(id) => {
+            keep(id.as_bytes());
+            Event::Target("")
+        }
+        Event::LinkEnd => Event::LinkEnd,
         Event::Direction(direction) => Event::Direction(direction),
         Event::BlockStart(block) => Event::BlockStart(block),
         Event::LineBreak => Event::LineBreak,
@@ -767,6 +815,9 @@ fn attach<'a>(event: Event<'static>, text: &'a [u8]) -> Event<'a> {
         Event::Chapter(_) => Event::Chapter(str()),
         Event::NoteRef { spine, .. } => Event::NoteRef { spine, id: str() },
         Event::NoteStart(_) => Event::NoteStart(str()),
+        Event::LinkStart(Link::Internal { spine, .. }) => Event::LinkStart(Link::Internal { spine, id: str() }),
+        Event::LinkStart(Link::External(_)) => Event::LinkStart(Link::External(str())),
+        Event::Target(_) => Event::Target(str()),
         other => other,
     }
 }
@@ -963,8 +1014,11 @@ mod tests {
             (8, Event::ChapterStart),
             (8, Event::TitleStart),
             (9, Event::BlockStart(Block::PARAGRAPH)),
+            (10, Event::LinkStart(Link::Internal { spine: 1, id: "t" })),
             (10, run("Note")),
+            (11, Event::LinkEnd),
             (11, Event::Anchor("x")),
+            (11, Event::Target("x")),
             (12, Event::NoteStart("inner")),
             (13, run("nested")),
             (14, Event::NoteEnd),
@@ -984,7 +1038,8 @@ mod tests {
     }
 
     /// The events of a note are those of its body, with the language and direction before it,
-    /// without its chapters, anchors and page breaks; nested notes stay as they are.
+    /// without its chapters, anchors, links, targets and page breaks; nested notes stay as they
+    /// are.
     #[test]
     fn the_events_of_one_note() {
         let (note, found) = note_events("n1");
@@ -1008,6 +1063,26 @@ mod tests {
         assert_eq!(note_events("n0"), (vec!["0 Language(\"en\")".to_string()], true));
         let (missing, found) = note_events("missing");
         assert_eq!((missing.len(), found), (2, false), "the language and the direction only");
+    }
+
+    /// Links and targets keep their text through a source that lends it from a buffer.
+    #[test]
+    fn links_and_targets_lend_their_text() {
+        let events = vec![
+            (0, Event::Target("top")),
+            (1, Event::LinkStart(Link::Internal { spine: 3, id: "n%1" })),
+            (2, run("see")),
+            (3, Event::LinkEnd),
+            (4, Event::LinkStart(Link::External("https://example.org/a?b=c"))),
+            (5, Event::LinkStart(Link::Internal { spine: 0, id: "" })),
+        ];
+        let expected: Vec<Event> = events.iter().map(|(_, event)| *event).collect();
+        let mut script = Script { events, next: 0, buffer: Vec::new() };
+        let mut lent = Vec::new();
+        while let Some(Located { event, .. }) = script.next_event().unwrap() {
+            lent.push(format!("{event:?}"));
+        }
+        assert_eq!(lent, expected.iter().map(|event| format!("{event:?}")).collect::<Vec<_>>());
     }
 
     #[test]
