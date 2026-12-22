@@ -604,8 +604,9 @@ pub trait PictureBytes {
 
 /// Converts the pictures a source finds for the page, so that a parser needs no image decoder:
 /// the application implements it (converting and caching the pictures of the book) and builds it
-/// with the size of the page, which therefore does not pass through the parser.
-pub trait ImageSink {
+/// with the size of the page, which therefore does not pass through the parser. `Send`, as the
+/// parser that holds it may work on a thread of its own.
+pub trait ImageSink: Send {
     /// The picture named `key` within the book (an FB2 binary id, a path in an EPUB), converted
     /// for the page now or found converted before. `bytes` reads it if needed; `should_abort` is
     /// polled while it is converted. A picture that is broken for good is [`Picture::Missing`]; one
