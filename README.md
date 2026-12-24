@@ -130,7 +130,7 @@ The crate depends on no other Paperust repository, so it builds on its own witho
 checkouts. If the shared Cargo configuration is installed as `.cargo/config.toml` in the parent
 directory, Cargo loads its patches, and every library repository must then be checked out next to
 this one. See [Development setup](https://github.com/paperust/paperust#development-setup) and
-[Library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories).
+[Library repositories](https://paperust.com/developers/building/#library-repositories).
 
 CI (`.github/workflows/check.yaml`) runs `nix develop -c just check` on every push to `main` and
 every pull request, on this checkout alone, without the sibling repositories.
@@ -151,8 +151,8 @@ Used by [paperust-layout](https://github.com/paperust/paperust-layout) and
 
 ## Documentation
 
-- [Architecture: repositories](https://paperust-site.paperust.workers.dev/developers/architecture/#repositories)
-- [Building: library repositories](https://paperust-site.paperust.workers.dev/developers/building/#library-repositories)
+- [Architecture: repositories](https://paperust.com/developers/architecture/#repositories)
+- [Building: library repositories](https://paperust.com/developers/building/#library-repositories)
 
 ## License
 
